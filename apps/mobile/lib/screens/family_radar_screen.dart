@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../services/supabase_mobile_service.dart';
 import '../theme/app_theme.dart';
 import 'medical_sos_screen.dart';
 
@@ -85,17 +85,19 @@ class FamilyRadarScreen extends StatefulWidget {
 class _FamilyRadarScreenState extends State<FamilyRadarScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _radarController;
-  Timer? _driftTimer;
+  Timer? _syncTimer;
   bool _isLocationSharingOn = true;
   bool _isBackendConnected = false;
   String? _selectedMemberId;
   String _groupName = 'Sharma Family Circle';
   String _groupCode = 'EVF-782';
-  String _groupId = 'grp_demo_sharma';
-  String _myUserId = 'usr_phone_user';
-
-  WebSocket? _webSocket;
-  StreamSubscription? _wsSubscription;
+  String _groupId = 'grp_sharma';
+  String? _myMemberId;
+  String _myDisplayName = SupabaseMobileService.instance.currentVisitorName;
+  String _myRelation = 'Self';
+  int _myDistanceMeters = 28;
+  double _myAngleDegrees = 125;
+  final Set<String> _handledBuzzerIds = {};
 
   List<FamilyMember> _members = [
     const FamilyMember(
@@ -152,131 +154,179 @@ class _FamilyRadarScreenState extends State<FamilyRadarScreen>
     )..repeat();
 
     _fetchBackendGroup();
-    _connectWebSocket();
 
-    _driftTimer = Timer.periodic(const Duration(seconds: 4), (t) {
-      if (!mounted) return;
-      setState(() {
-        final rand = math.Random();
-        _members = _members.map((m) {
-          final deltaDist = (rand.nextInt(5) - 2);
-          final newDist = (m.distanceMeters + deltaDist).clamp(12, 120);
-          final deltaAngle = (rand.nextDouble() * 4 - 2);
-          return m.copyWith(
-            distanceMeters: newDist,
-            angleDegrees: (m.angleDegrees + deltaAngle) % 360,
-          );
-        }).toList();
-      });
+    _syncTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      _syncLiveFamilyState();
     });
   }
 
   @override
   void dispose() {
-    _driftTimer?.cancel();
+    _syncTimer?.cancel();
     _radarController.dispose();
-    _wsSubscription?.cancel();
-    _webSocket?.close();
     super.dispose();
   }
 
-  // --- Backend Connection Handlers ---
+  // --- Supabase Live Multi-Phone Sync Handlers ---
 
   Future<void> _fetchBackendGroup() async {
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-      final request = await client.getUrl(
-        Uri.parse('http://127.0.0.1:5000/api/v1/family/active?userId=$_myUserId'),
+      final group = await SupabaseMobileService.instance.fetchFamilyGroupByCode(
+        _groupCode,
       );
-      final response = await request.close();
+      if (group != null && mounted) {
+        setState(() {
+          _groupId = group.id;
+          _groupName = group.name;
+          _groupCode = group.inviteCode;
+          _meetingPoint = FamilyMeetingPoint(
+            name: group.meetingPointName,
+            landmark: group.meetingPointLandmark,
+            distanceMeters: 140,
+            angleDegrees: 140,
+          );
+          _isBackendConnected = true;
+        });
+      }
+      await _syncLiveFamilyState();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isBackendConnected = false);
+      }
+    }
+  }
 
-      if (response.statusCode == 200) {
-        final body = await response.transform(utf8.decoder).join();
-        final json = jsonDecode(body);
-        if (json['success'] == true && json['data'] != null) {
-          final data = json['data'];
-          setState(() {
-            _groupName = data['name'] ?? _groupName;
-            _groupCode = data['inviteCode'] ?? _groupCode;
-            _groupId = data['id'] ?? _groupId;
-            _isBackendConnected = true;
+  Future<void> _syncLiveFamilyState() async {
+    try {
+      final members =
+          await SupabaseMobileService.instance.fetchFamilyMembers(_groupId);
+      final buzzers =
+          await SupabaseMobileService.instance.fetchPendingBuzzers(_groupId);
 
-            if (data['members'] is List && (data['members'] as List).isNotEmpty) {
-              final List rawMembers = data['members'];
-              _members = rawMembers.map((m) {
-                final colorHex = (m['avatarColor'] as String?)?.replaceAll('#', '0xFF') ?? '0xFF006C4A';
-                return FamilyMember(
-                  id: m['id'] ?? 'mem',
-                  name: m['name'] ?? 'Family Member',
-                  relation: m['relation'] ?? 'Member',
-                  initial: m['initial'] ?? 'F',
-                  avatarColor: Color(int.tryParse(colorHex) ?? 0xFF006C4A),
-                  distanceMeters: (m['distanceMeters'] as num?)?.toInt() ?? (30 + math.Random().nextInt(90)),
-                  angleDegrees: (m['angleDegrees'] as num?)?.toDouble() ?? (math.Random().nextDouble() * 360),
-                  batteryPct: (m['batteryPct'] as num?)?.toInt() ?? 80,
-                  lastUpdatedMinsAgo: (m['lastUpdatedMinsAgo'] as num?)?.toInt() ?? 0,
-                  phone: m['phone'] ?? '+91 90000 00000',
-                );
-              }).toList();
-            }
-          });
+      if (!mounted) return;
+
+      setState(() {
+        _isBackendConnected = true;
+        if (members.isNotEmpty) {
+          _members = members.map((m) {
+            final colorHex = m.avatarColor.replaceAll('#', '0xFF');
+            final minsAgo = DateTime.now().difference(m.lastPingAt).inMinutes;
+            return FamilyMember(
+              id: m.id,
+              name: m.memberName,
+              relation: m.isSharing ? m.relation : '${m.relation} (Paused)',
+              initial: m.initial,
+              avatarColor: Color(int.tryParse(colorHex) ?? 0xFF006C4A),
+              distanceMeters: m.distanceMeters,
+              angleDegrees: m.angleDegrees,
+              batteryPct: m.batteryPct,
+              lastUpdatedMinsAgo: minsAgo < 0 ? 0 : minsAgo,
+              phone: m.phone ?? '+91 90000 00000',
+            );
+          }).toList();
+        }
+      });
+
+      for (final buzz in buzzers) {
+        if (_handledBuzzerIds.contains(buzz.id)) continue;
+        final isForMe =
+            (_myMemberId != null && buzz.targetMemberId == _myMemberId) ||
+            (buzz.fromName != _myDisplayName &&
+                buzz.targetName.toLowerCase() == _myDisplayName.toLowerCase());
+        if (isForMe) {
+          _handledBuzzerIds.add(buzz.id);
+          _onIncomingBuzzer(buzz);
+          break;
         }
       }
     } catch (_) {
-      // Offline fallback: keep graceful mock state
+      if (mounted) {
+        setState(() => _isBackendConnected = false);
+      }
     }
   }
 
-  Future<void> _connectWebSocket() async {
+  Future<void> _onIncomingBuzzer(FamilyBuzzerData buzz) async {
+    HapticFeedback.heavyImpact();
+    await SystemSound.play(SystemSoundType.alert);
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.notifications_active, color: AppTheme.error),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Family Chime Alert')),
+          ],
+        ),
+        content: Text(
+          '${buzz.fromName} rang your radar chime:\n"${buzz.message}"',
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppTheme.secondary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              try {
+                await SupabaseMobileService.instance.acknowledgeBuzzer(buzz.id);
+              } catch (_) {}
+            },
+            child: const Text('Acknowledge'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _sendBuzzerAlert(FamilyMember member) async {
+    HapticFeedback.mediumImpact();
     try {
-      final uri = Uri.parse('ws://127.0.0.1:5000/ws/family?userId=$_myUserId&groupId=$_groupId');
-      final ws = await WebSocket.connect(uri.toString()).timeout(const Duration(seconds: 3));
-      _webSocket = ws;
-      setState(() {
-        _isBackendConnected = true;
-      });
-
-      _wsSubscription = ws.listen(
-        (data) {
-          try {
-            final payload = jsonDecode(data as String);
-            if (payload['type'] == 'BUZZER_TRIGGERED') {
-              _showInfoSnackbar('Incoming Chime from family member!');
-            } else if (payload['type'] == 'MEMBER_LOCATION_CHANGED') {
-              _simulateLivePulse();
-            }
-          } catch (_) {}
-        },
-        onError: (_) {
-          setState(() => _isBackendConnected = false);
-        },
-        onDone: () {
-          setState(() => _isBackendConnected = false);
-        },
+      await SupabaseMobileService.instance.sendFamilyBuzzer(
+        groupId: _groupId,
+        fromName: _myDisplayName,
+        targetMemberId: member.id,
+        targetName: member.name,
       );
+      _showInfoSnackbar('Sent live chime to ${member.name} via Supabase!');
     } catch (_) {
-      setState(() => _isBackendConnected = false);
+      _showInfoSnackbar('Queued chime for ${member.name} (offline fallback)');
     }
   }
 
-  void _simulateLivePulse() {
-    setState(() {
-      _members = _members.map((m) {
-        final jitter = (math.Random().nextInt(5) - 2);
-        final newDist = math.max(15, m.distanceMeters + jitter);
-        return m.copyWith(distanceMeters: newDist);
-      }).toList();
-    });
-  }
-
-  void _sendBuzzerAlert(FamilyMember member) {
-    if (_webSocket != null && _webSocket?.readyState == WebSocket.open) {
-      _webSocket?.add(jsonEncode({
-        'type': 'RING_BUZZER',
-        'targetUserId': member.id,
-      }));
+  Future<void> _nudgeMyPosition(int distanceDelta, double angleDelta) async {
+    _myDistanceMeters = (_myDistanceMeters + distanceDelta).clamp(8, 140);
+    _myAngleDegrees = (_myAngleDegrees + angleDelta) % 360;
+    try {
+      if (_myMemberId == null) {
+        final self = await SupabaseMobileService.instance.upsertSelfIntoGroup(
+          groupId: _groupId,
+          memberName: _myDisplayName,
+          relation: _myRelation,
+          distanceMeters: _myDistanceMeters,
+          angleDegrees: _myAngleDegrees,
+          isSharing: _isLocationSharingOn,
+        );
+        _myMemberId = self?.id;
+      } else {
+        await SupabaseMobileService.instance.updateMemberPosition(
+          memberId: _myMemberId!,
+          distanceMeters: _myDistanceMeters,
+          angleDegrees: _myAngleDegrees,
+          isSharing: _isLocationSharingOn,
+        );
+      }
+      await _syncLiveFamilyState();
+      _showInfoSnackbar(
+        'Updated live position: ${_myDistanceMeters}m @ ${_myAngleDegrees.round()}°',
+      );
+    } catch (e) {
+      _showInfoSnackbar('Could not sync position: $e');
     }
-    _showInfoSnackbar('Sent acoustic alert to ${member.name} via backend socket');
   }
 
   // --- UI Build ---
@@ -373,8 +423,8 @@ class _FamilyRadarScreenState extends State<FamilyRadarScreen>
           const SizedBox(width: 6),
           Text(
             _isBackendConnected
-                ? 'Backend Live Sync Connected (Port 5000 WS Active)'
-                : 'Offline / Standalone Radar (Connecting to localhost:5000...)',
+                ? 'Supabase Live Multi-Phone Sync Active'
+                : 'Offline Radar Mode (Reconnecting to Supabase...)',
             style: GoogleFonts.plusJakartaSans(
               fontSize: 11,
               fontWeight: FontWeight.w600,
@@ -461,10 +511,21 @@ class _FamilyRadarScreenState extends State<FamilyRadarScreen>
           Switch(
             value: _isLocationSharingOn,
             activeColor: AppTheme.secondary,
-            onChanged: (val) {
+            onChanged: (val) async {
               setState(() {
                 _isLocationSharingOn = val;
               });
+              if (_myMemberId != null) {
+                try {
+                  await SupabaseMobileService.instance.updateMemberPosition(
+                    memberId: _myMemberId!,
+                    distanceMeters: _myDistanceMeters,
+                    angleDegrees: _myAngleDegrees,
+                    isSharing: val,
+                  );
+                } catch (_) {}
+              }
+              if (!mounted) return;
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(val
@@ -1069,7 +1130,11 @@ class _FamilyRadarScreenState extends State<FamilyRadarScreen>
   }
 
   void _showInviteSheet() {
-    final codeCtrl = TextEditingController();
+    final codeCtrl = TextEditingController(text: _groupCode);
+    final nameCtrl = TextEditingController(text: _myDisplayName);
+    final relationCtrl = TextEditingController(text: _myRelation);
+    bool busy = false;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -1077,148 +1142,284 @@ class _FamilyRadarScreenState extends State<FamilyRadarScreen>
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(24, 24, 24, MediaQuery.of(ctx).viewInsets.bottom + 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.grey.shade300,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Link Family & Kin',
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: AppTheme.primary,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Share your code or enter another family member\'s code to link radar.',
-                textAlign: TextAlign.center,
-                style: GoogleFonts.plusJakartaSans(
-                  fontSize: 12,
-                  color: AppTheme.outline,
-                ),
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                decoration: BoxDecoration(
-                  color: AppTheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppTheme.secondary.withOpacity(0.3)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              24,
+              24,
+              MediaQuery.of(sheetCtx).viewInsets.bottom + 24,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade300,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Link Family & Kin (Live)',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.primary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Join a circle with code EVF-782 or create a new circle to link two phones live.',
+                    textAlign: TextAlign.center,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 12,
+                      color: AppTheme.outline,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: AppTheme.secondary.withValues(alpha: 0.3),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'YOUR ACTIVE CODE',
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.outline,
-                          ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'YOUR ACTIVE CODE',
+                              style: GoogleFonts.plusJakartaSans(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.outline,
+                              ),
+                            ),
+                            Text(
+                              _groupCode,
+                              style: GoogleFonts.plusJakartaSans(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 2,
+                                color: AppTheme.primary,
+                              ),
+                            ),
+                          ],
                         ),
-                        Text(
-                          _groupCode,
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 2,
-                            color: AppTheme.primary,
+                        IconButton(
+                          icon: const Icon(
+                            Icons.copy,
+                            color: AppTheme.secondary,
                           ),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: _groupCode));
+                            Navigator.pop(ctx);
+                            _showInfoSnackbar(
+                              'Code $_groupCode copied to clipboard!',
+                            );
+                          },
                         ),
                       ],
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.copy, color: AppTheme.secondary),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _showInfoSnackbar('Code $_groupCode copied to clipboard!');
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: codeCtrl,
-                      textCapitalization: TextCapitalization.characters,
-                      decoration: InputDecoration(
-                        hintText: 'Enter 6-char code (e.g. EVF-123)',
-                        hintStyle: GoogleFonts.plusJakartaSans(fontSize: 12),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: AppTheme.outlineVariant),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: nameCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Your Name',
+                            border: OutlineInputBorder(),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppTheme.secondary,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: relationCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Relation',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
                       ),
-                    ),
-                    child: const Text('Join'),
-                    onPressed: () async {
-                      final input = codeCtrl.text.trim();
-                      if (input.isNotEmpty) {
-                        Navigator.pop(ctx);
-                        await _joinGroupByApi(input);
-                      }
-                    },
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: codeCtrl,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: InputDecoration(
+                            labelText: 'Group Code',
+                            hintText: 'EVF-782',
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppTheme.secondary,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 14,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                final input = codeCtrl.text.trim();
+                                if (input.isEmpty) return;
+                                setSheetState(() => busy = true);
+                                await _joinGroupByApi(
+                                  input,
+                                  memberName: nameCtrl.text.trim(),
+                                  relation: relationCtrl.text.trim(),
+                                );
+                                if (ctx.mounted) Navigator.pop(ctx);
+                              },
+                        child: Text(busy ? '...' : 'Join'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setSheetState(() => busy = true);
+                                  await _createNewGroup(
+                                    memberName: nameCtrl.text.trim(),
+                                    relation: relationCtrl.text.trim(),
+                                  );
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                },
+                          icon: const Icon(Icons.add_circle_outline, size: 18),
+                          label: const Text('Create New Circle'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  Navigator.pop(ctx);
+                                  await _nudgeMyPosition(-12, 25);
+                                },
+                          icon: const Icon(Icons.my_location, size: 18),
+                          label: const Text('Ping My Move'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
-          ),
-        );
-      },
+            ),
+          );
+        },
+      ),
     );
   }
 
-  Future<void> _joinGroupByApi(String code) async {
+  Future<void> _joinGroupByApi(
+    String code, {
+    required String memberName,
+    required String relation,
+  }) async {
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
-      final request = await client.postUrl(Uri.parse('http://127.0.0.1:5000/api/v1/family/join'));
-      request.headers.set('content-type', 'application/json');
-      request.add(utf8.encode(jsonEncode({
-        'inviteCode': code,
-        'memberName': 'Me (Phone User)',
-        'relation': 'Member',
-        'userId': _myUserId,
-      })));
-      final response = await request.close();
-
-      if (response.statusCode == 200) {
-        _showInfoSnackbar('Joined group $code successfully!');
-        await _fetchBackendGroup();
-      } else {
-        _showInfoSnackbar('Group $code not found or invalid');
+      final group = await SupabaseMobileService.instance.fetchFamilyGroupByCode(
+        code,
+      );
+      if (group == null) {
+        _showInfoSnackbar('Group code $code not found.');
+        return;
       }
-    } catch (_) {
-      _showInfoSnackbar('Linked with code $code in offline mock mode');
+      _myDisplayName = memberName.isEmpty ? 'Me (Phone)' : memberName;
+      _myRelation = relation.isEmpty ? 'Member' : relation;
+      final self = await SupabaseMobileService.instance.upsertSelfIntoGroup(
+        groupId: group.id,
+        memberName: _myDisplayName,
+        relation: _myRelation,
+        distanceMeters: _myDistanceMeters,
+        angleDegrees: _myAngleDegrees,
+        isSharing: _isLocationSharingOn,
+      );
+      if (!mounted) return;
+      setState(() {
+        _groupId = group.id;
+        _groupName = group.name;
+        _groupCode = group.inviteCode;
+        _myMemberId = self?.id;
+      });
+      await _syncLiveFamilyState();
+      _showInfoSnackbar('Joined ${group.name} (${group.inviteCode}) live!');
+    } catch (e) {
+      _showInfoSnackbar('Could not join group: $e');
+    }
+  }
+
+  Future<void> _createNewGroup({
+    required String memberName,
+    required String relation,
+  }) async {
+    try {
+      final randCode = 'RS-${100 + math.Random().nextInt(899)}';
+      _myDisplayName = memberName.isEmpty ? 'Me (Host)' : memberName;
+      _myRelation = relation.isEmpty ? 'Leader' : relation;
+      final group = await SupabaseMobileService.instance.createFamilyGroup(
+        name: '$_myDisplayName Circle',
+        inviteCode: randCode,
+      );
+      final self = await SupabaseMobileService.instance.upsertSelfIntoGroup(
+        groupId: group.id,
+        memberName: _myDisplayName,
+        relation: _myRelation,
+        distanceMeters: _myDistanceMeters,
+        angleDegrees: _myAngleDegrees,
+        isSharing: _isLocationSharingOn,
+      );
+      if (!mounted) return;
+      setState(() {
+        _groupId = group.id;
+        _groupName = group.name;
+        _groupCode = group.inviteCode;
+        _myMemberId = self?.id;
+      });
+      await _syncLiveFamilyState();
+      _showInfoSnackbar('Created live circle ${group.inviteCode}!');
+    } catch (e) {
+      _showInfoSnackbar('Could not create circle: $e');
     }
   }
 

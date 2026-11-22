@@ -47,7 +47,11 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
   bool _isSosActive = false;
   int _sosCountdown = 10;
   Timer? _countdownTimer;
+  Timer? _statusPollTimer;
   String? _activeSosAlertId;
+  String _activeSosStatus = 'OPEN';
+  String? _assignedVolunteer;
+  String? _activeAlertTitle;
 
   // Realistic mock data for Kumbh Sector 4 medical points
   final List<MedicalFacility> _facilities = const [
@@ -121,7 +125,32 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
   @override
   void dispose() {
     _countdownTimer?.cancel();
+    _statusPollTimer?.cancel();
     super.dispose();
+  }
+
+  void _startSosStatusPolling(String alertId, String title) {
+    _statusPollTimer?.cancel();
+    setState(() {
+      _activeSosAlertId = alertId;
+      _activeSosStatus = 'OPEN';
+      _assignedVolunteer = null;
+      _activeAlertTitle = title;
+    });
+    _statusPollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      try {
+        final updated =
+            await SupabaseMobileService.instance.fetchSosAlertById(alertId);
+        if (!mounted || updated == null) return;
+        setState(() {
+          _activeSosStatus = updated.status;
+          _assignedVolunteer = updated.assignedVolunteer;
+        });
+        if (updated.status == 'RESOLVED' || updated.status == 'CANCELLED') {
+          _statusPollTimer?.cancel();
+        }
+      } catch (_) {}
+    });
   }
 
   Future<void> _triggerSosAlarm() async {
@@ -156,7 +185,9 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
             'High-priority distress slider triggered from Sector 4 Pole #E-42.',
       );
       if (!mounted) return;
-      _activeSosAlertId = alertId;
+      if (alertId != null) {
+        _startSosStatusPolling(alertId, 'Emergency SOS Broadcast');
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -181,12 +212,15 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
 
   Future<void> _cancelSosAlarm() async {
     _countdownTimer?.cancel();
+    _statusPollTimer?.cancel();
     final activeId = _activeSosAlertId;
     _activeSosAlertId = null;
     setState(() {
       _isSosActive = false;
       _sliderValue = 0.0;
       _sosCountdown = 10;
+      _activeSosStatus = 'CANCELLED';
+      _assignedVolunteer = null;
     });
 
     if (activeId != null) {
@@ -621,6 +655,59 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
               style: GoogleFonts.inter(
                 fontSize: 10.5,
                 color: Colors.white.withValues(alpha: 0.9),
+              ),
+            ),
+          ],
+          if (_activeSosAlertId != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        _activeSosStatus == 'RESOLVED'
+                            ? Icons.verified
+                            : _activeSosStatus == 'DISPATCHED'
+                                ? Icons.directions_run
+                                : Icons.radar,
+                        size: 16,
+                        color: _activeSosStatus == 'RESOLVED'
+                            ? AppTheme.secondary
+                            : AppTheme.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Live Status (${_activeAlertTitle ?? "SOS"}): $_activeSosStatus',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.primary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _activeSosStatus == 'RESOLVED'
+                        ? 'Marked resolved by Field Team.'
+                        : _activeSosStatus == 'DISPATCHED'
+                            ? 'Volunteer assigned: ${_assignedVolunteer ?? "Field Marshal"} is on the way!'
+                            : 'Received by Control Room — waiting for volunteer dispatch...',
+                    style: GoogleFonts.inter(
+                      fontSize: 11.5,
+                      color: AppTheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -1326,7 +1413,8 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
                             ? 'MOBILITY'
                             : 'MEDICAL';
                 try {
-                  await SupabaseMobileService.instance.createSosAlert(
+                  final alertId =
+                      await SupabaseMobileService.instance.createSosAlert(
                     alertType: mappedType,
                     severity: 'HIGH',
                     title: alertTitle,
@@ -1334,6 +1422,9 @@ class _MedicalSosScreenState extends State<MedicalSosScreen> {
                         'Requested $dispatchedUnit at Sector 4 Pole #E-42.',
                   );
                   if (!mounted) return;
+                  if (alertId != null) {
+                    _startSosStatusPolling(alertId, alertTitle);
+                  }
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Text(

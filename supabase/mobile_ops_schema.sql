@@ -144,3 +144,112 @@ VALUES
   ('VOL-102', '1234', 'Priya Verma', 'Medical & Crowd Lead', 'Ganga Ghat Gate 3', '+91 98765 11002', true)
 ON CONFLICT (badge_code) DO NOTHING;
 
+-- Real-time Multi-Phone Family Tracker tables
+CREATE TABLE IF NOT EXISTS public.mobile_family_groups (
+  id text PRIMARY KEY,
+  name text NOT NULL,
+  invite_code text UNIQUE NOT NULL,
+  meeting_point_name text NOT NULL DEFAULT 'Sector 4 Main Medical & Info Kiosk',
+  meeting_point_landmark text NOT NULL DEFAULT 'Next to Big Blue Light Tower #4',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.mobile_family_members (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id text NOT NULL REFERENCES public.mobile_family_groups(id) ON DELETE CASCADE,
+  member_name text NOT NULL,
+  relation text NOT NULL DEFAULT 'Member',
+  initial text NOT NULL DEFAULT 'M',
+  avatar_color text NOT NULL DEFAULT '#006C4A',
+  phone text,
+  distance_meters integer NOT NULL DEFAULT 45,
+  angle_degrees double precision NOT NULL DEFAULT 45,
+  battery_pct integer NOT NULL DEFAULT 88,
+  is_sharing boolean NOT NULL DEFAULT true,
+  last_ping_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.mobile_family_buzzers (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id text NOT NULL REFERENCES public.mobile_family_groups(id) ON DELETE CASCADE,
+  from_name text NOT NULL,
+  target_member_id uuid,
+  target_name text NOT NULL,
+  message text NOT NULL DEFAULT 'Please check in on Family Radar',
+  acknowledged boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.mobile_family_groups,
+  public.mobile_family_members,
+  public.mobile_family_buzzers
+TO anon, authenticated;
+
+INSERT INTO public.mobile_family_groups (
+  id, name, invite_code, meeting_point_name, meeting_point_landmark
+) VALUES (
+  'grp_sharma',
+  'Sharma Family Circle',
+  'EVF-782',
+  'Sector 4 Main Medical & Info Kiosk',
+  'Next to Big Blue Light Tower #4'
+)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.mobile_family_members (
+  group_id, member_name, relation, initial, avatar_color, phone,
+  distance_meters, angle_degrees, battery_pct, is_sharing
+)
+SELECT
+  'grp_sharma', 'Sunita Sharma', 'Mom', 'M', '#006C4A', '+91 98765 43210',
+  45, 35, 82, true
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.mobile_family_members WHERE group_id = 'grp_sharma' AND member_name = 'Sunita Sharma'
+);
+
+INSERT INTO public.mobile_family_members (
+  group_id, member_name, relation, initial, avatar_color, phone,
+  distance_meters, angle_degrees, battery_pct, is_sharing
+)
+SELECT
+  'grp_sharma', 'Rahul Sharma', 'Brother', 'R', '#103B66', '+91 98765 43211',
+  110, 220, 45, true
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.mobile_family_members WHERE group_id = 'grp_sharma' AND member_name = 'Rahul Sharma'
+);
+
+INSERT INTO public.mobile_family_members (
+  group_id, member_name, relation, initial, avatar_color, phone,
+  distance_meters, angle_degrees, battery_pct, is_sharing
+)
+SELECT
+  'grp_sharma', 'Om Prakash', 'Grandfather', 'G', '#C68A00', '+91 98765 43212',
+  75, 310, 91, true
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.mobile_family_members WHERE group_id = 'grp_sharma' AND member_name = 'Om Prakash'
+);
+
+-- Live Mobile Announcements table
+CREATE TABLE IF NOT EXISTS public.mobile_announcements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  title text NOT NULL,
+  message text NOT NULL,
+  priority text NOT NULL DEFAULT 'INFO',
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.mobile_announcements TO anon, authenticated;
+
+INSERT INTO public.mobile_announcements (title, message, priority, is_active)
+SELECT
+  'Gate 4-B Express Corridor Open',
+  'Shortest wait time (4 min) via East Promenade. Step-free ramp access available.',
+  'IMPORTANT',
+  true
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.mobile_announcements
+);
+
+

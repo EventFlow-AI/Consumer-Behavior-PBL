@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
+  createMobileAnnouncement,
   createVolunteer,
+  deleteMobileAnnouncement,
   getFacilityReports,
+  getMobileAnnouncements,
   getQueueGates,
   getQuietReservations,
   getSosAlerts,
   getVolunteers,
   updateFacilityReport,
+  updateMobileAnnouncement,
   updateQueueGate,
   updateQuietReservation,
   updateSosAlert,
   updateVolunteer,
+  type MobileAnnouncement,
   type MobileFacilityReport,
   type MobileQueueGate,
   type MobileQuietReservation,
@@ -18,7 +23,7 @@ import {
   type MobileVolunteer,
 } from "../api/mobileOps";
 
-type OpsTab = "sos" | "facilities" | "queues" | "community";
+type OpsTab = "sos" | "facilities" | "queues" | "announcements" | "community";
 
 interface GateDraft {
   wait_minutes: number;
@@ -39,10 +44,16 @@ export default function MobileOpsPage() {
     [],
   );
   const [volunteers, setVolunteers] = useState<MobileVolunteer[]>([]);
+  const [announcements, setAnnouncements] = useState<MobileAnnouncement[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState<string>("");
+
+  const [announcementTitle, setAnnouncementTitle] = useState("");
+  const [announcementMessage, setAnnouncementMessage] = useState("");
+  const [announcementPriority, setAnnouncementPriority] =
+    useState<MobileAnnouncement["priority"]>("IMPORTANT");
 
   const [badgeCode, setBadgeCode] = useState("");
   const [volunteerName, setVolunteerName] = useState("");
@@ -53,12 +64,13 @@ export default function MobileOpsPage() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [sos, reports, gates, bookings, staff] = await Promise.all([
+      const [sos, reports, gates, bookings, staff, notices] = await Promise.all([
         getSosAlerts(),
         getFacilityReports(),
         getQueueGates(),
         getQuietReservations(),
         getVolunteers(),
+        getMobileAnnouncements(),
       ]);
 
       setSosAlerts(sos);
@@ -78,6 +90,7 @@ export default function MobileOpsPage() {
       });
       setReservations(bookings);
       setVolunteers(staff);
+      setAnnouncements(notices);
       setError("");
       setLastSyncedAt(new Date().toLocaleTimeString());
     } catch (err) {
@@ -297,6 +310,15 @@ export default function MobileOpsPage() {
           onClick={() => setActiveTab("queues")}
         >
           Queue Gate Control ({queueGates.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "announcements"}
+          className={`ops-tab ${activeTab === "announcements" ? "active" : ""}`}
+          onClick={() => setActiveTab("announcements")}
+        >
+          Live Announcements ({announcements.length})
         </button>
         <button
           type="button"
@@ -639,6 +661,174 @@ export default function MobileOpsPage() {
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {!loading && activeTab === "announcements" && (
+        <div className="ops-split-grid">
+          <div className="content-panel create-panel">
+            <h2>Publish Mobile Announcement</h2>
+            <form
+              className="admin-form"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!announcementTitle.trim() || !announcementMessage.trim()) {
+                  return;
+                }
+                setSavingId("new-announcement");
+                setError("");
+                try {
+                  await createMobileAnnouncement({
+                    title: announcementTitle.trim(),
+                    message: announcementMessage.trim(),
+                    priority: announcementPriority,
+                  });
+                  setAnnouncementTitle("");
+                  setAnnouncementMessage("");
+                  await loadAll();
+                } catch (err) {
+                  setError(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to publish announcement",
+                  );
+                } finally {
+                  setSavingId(null);
+                }
+              }}
+            >
+              <div className="form-grid">
+                <label>
+                  Title
+                  <input
+                    value={announcementTitle}
+                    onChange={(e) => setAnnouncementTitle(e.target.value)}
+                    placeholder="Gate 3 Crowd Diversion"
+                    required
+                  />
+                </label>
+                <label>
+                  Priority
+                  <select
+                    value={announcementPriority}
+                    onChange={(e) =>
+                      setAnnouncementPriority(
+                        e.target.value as MobileAnnouncement["priority"],
+                      )
+                    }
+                  >
+                    <option value="INFO">INFO</option>
+                    <option value="IMPORTANT">IMPORTANT</option>
+                    <option value="URGENT">URGENT</option>
+                  </select>
+                </label>
+              </div>
+              <label>
+                Message
+                <textarea
+                  rows={3}
+                  value={announcementMessage}
+                  onChange={(e) => setAnnouncementMessage(e.target.value)}
+                  placeholder="Please use Gate 4-B Express Corridor for faster entry."
+                  required
+                />
+              </label>
+              <div className="form-actions">
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={savingId === "new-announcement"}
+                >
+                  {savingId === "new-announcement"
+                    ? "Publishing..."
+                    : "Publish to Mobile App"}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="content-panel table-card">
+            <h2 className="section-title">Published Announcements</h2>
+            {announcements.length === 0 ? (
+              <div className="empty-state">
+                <h2>No announcements yet</h2>
+                <p>Publish a notice above to push it to mobile users.</p>
+              </div>
+            ) : (
+              <div className="table-wrapper">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Announcement</th>
+                      <th>Priority</th>
+                      <th>Active</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {announcements.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <strong>{item.title}</strong>
+                          <span className="table-description">
+                            {item.message}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`status-badge ${
+                              item.priority === "URGENT"
+                                ? "status-cancelled"
+                                : item.priority === "IMPORTANT"
+                                  ? "status-busy"
+                                  : "status-upcoming"
+                            }`}
+                          >
+                            {item.priority}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`status-badge ${
+                              item.is_active ? "status-live" : "status-draft"
+                            }`}
+                          >
+                            {item.is_active ? "ACTIVE" : "HIDDEN"}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="table-actions">
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              onClick={async () => {
+                                await updateMobileAnnouncement(item.id, {
+                                  is_active: !item.is_active,
+                                });
+                                await loadAll();
+                              }}
+                            >
+                              {item.is_active ? "Hide" : "Show"}
+                            </button>
+                            <button
+                              type="button"
+                              className="danger-button"
+                              onClick={async () => {
+                                await deleteMobileAnnouncement(item.id);
+                                await loadAll();
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

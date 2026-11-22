@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -27,6 +28,44 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _currentNavIndex = 0;
   bool _isPlayingAnnouncement = false;
+  bool _announcementDismissed = false;
+  List<MobileAnnouncementItem> _liveAnnouncements = const [];
+  List<MobileQueueGateItem> _liveGates = const [];
+  Timer? _liveRefreshTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchLiveFeeds();
+    _liveRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      _fetchLiveFeeds();
+    });
+  }
+
+  @override
+  void dispose() {
+    _liveRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _fetchLiveFeeds() async {
+    try {
+      final results = await Future.wait([
+        SupabaseMobileService.instance.fetchActiveAnnouncements(),
+        SupabaseMobileService.instance.fetchQueueGates(),
+      ]);
+      if (!mounted) return;
+      final announcements = results[0] as List<MobileAnnouncementItem>;
+      final gates = results[1] as List<MobileQueueGateItem>;
+      setState(() {
+        _liveAnnouncements = announcements;
+        _liveGates = gates;
+        if (!_announcementDismissed && announcements.isNotEmpty) {
+          _isPlayingAnnouncement = true;
+        }
+      });
+    } catch (_) {}
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1687,13 +1726,19 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 Row(
                   children: [
-                    Text(
-                      'AUDIO BROADCAST PLAYING',
-                      style: GoogleFonts.inter(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        color: const Color(0xFFFFBA38),
-                        letterSpacing: 0.5,
+                    Flexible(
+                      child: Text(
+                        _liveAnnouncements.isNotEmpty
+                            ? 'LIVE ANNOUNCEMENT'
+                            : 'AUDIO BROADCAST PLAYING',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: const Color(0xFFFFBA38),
+                          letterSpacing: 0.5,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -1706,18 +1751,26 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      'LIVE (HINDI/EN)',
-                      style: GoogleFonts.inter(
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white70,
+                    Expanded(
+                      child: Text(
+                        _liveAnnouncements.isNotEmpty
+                            ? '${_liveAnnouncements.first.priority} • CONTROL ROOM'
+                            : 'LIVE (HINDI/EN)',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white70,
+                        ),
                       ),
                     ),
                   ],
                 ),
                 Text(
-                  '“Pontoon Bridge 3 open exclusively for exit flow. Gate 4-B has shortest wait (<5 min).”',
+                  _liveAnnouncements.isNotEmpty
+                      ? '${_liveAnnouncements.first.title}: ${_liveAnnouncements.first.message}'
+                      : '“Pontoon Bridge 3 open exclusively for exit flow. Gate 4-B has shortest wait (<5 min).”',
                   style: GoogleFonts.inter(
                     fontSize: 11,
                     color: Colors.white,
@@ -1734,6 +1787,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () {
               setState(() {
                 _isPlayingAnnouncement = false;
+                _announcementDismissed = true;
               });
             },
           ),
@@ -2502,48 +2556,75 @@ class _HomeScreenState extends State<HomeScreen> {
                     Container(width: 6, height: 6, decoration: const BoxDecoration(color: Colors.green, shape: BoxShape.circle)),
                     const SizedBox(width: 5),
                     Text(
-                      'AI CAMERA SYNCED',
+                      'LIVE SUPABASE FEED',
                       style: GoogleFonts.inter(fontSize: 10, fontWeight: FontWeight.w800, color: AppTheme.secondary),
                     ),
                   ],
                 ),
               ),
+              IconButton(
+                icon: const Icon(Icons.refresh, size: 18, color: AppTheme.primary),
+                tooltip: 'Refresh crowd map',
+                onPressed: _fetchLiveFeeds,
+              ),
             ],
           ),
           const SizedBox(height: 12),
-          // Heatmap Matrix Cards
-          _buildSectorHeatmapCard(
-            sector: 'Sector 4: North Pathway Ramp',
-            status: 'CLEAR • LOW DENSITY',
-            color: Colors.green,
-            densityPct: 0.24,
-            waitMin: '3 mins wait',
-            isRecommended: true,
-          ),
-          const SizedBox(height: 8),
-          _buildSectorHeatmapCard(
-            sector: 'Sector 3: Dashashwamedh Corridor',
-            status: 'MODERATE FLOW',
-            color: Colors.amber,
-            densityPct: 0.48,
-            waitMin: '12 mins wait',
-          ),
-          const SizedBox(height: 8),
-          _buildSectorHeatmapCard(
-            sector: 'Sector 2: Pontoon Bridge 2',
-            status: 'HEAVY FOOTFALL',
-            color: Colors.deepOrange,
-            densityPct: 0.74,
-            waitMin: '25 mins wait',
-          ),
-          const SizedBox(height: 8),
-          _buildSectorHeatmapCard(
-            sector: 'Sector 1: Sangam Main Snan Ghat',
-            status: 'CRITICAL • GATES DIVERTING',
-            color: Colors.red,
-            densityPct: 0.92,
-            waitMin: '45 mins wait',
-          ),
+          // Heatmap Matrix Cards (Live from mobile_queue_gates with offline fallback)
+          if (_liveGates.isNotEmpty) ...[
+            for (final gate in _liveGates.take(5)) ...[
+              _buildSectorHeatmapCard(
+                sector: '${gate.name} (${gate.sector})',
+                status: gate.capacityRatio >= 0.75
+                    ? 'CRITICAL • ${gate.trend.toUpperCase()}'
+                    : gate.capacityRatio >= 0.45
+                        ? 'MODERATE FLOW • ${gate.activeLanes}/${gate.totalLanes} LANES'
+                        : 'CLEAR • LOW DENSITY',
+                color: gate.capacityRatio >= 0.75
+                    ? Colors.red
+                    : gate.capacityRatio >= 0.45
+                        ? Colors.orange
+                        : Colors.green,
+                densityPct: gate.capacityRatio,
+                waitMin: '${gate.waitMinutes} mins wait',
+                isRecommended: gate.isFastest,
+              ),
+              const SizedBox(height: 8),
+            ],
+          ] else ...[
+            _buildSectorHeatmapCard(
+              sector: 'Sector 4: North Pathway Ramp',
+              status: 'CLEAR • LOW DENSITY',
+              color: Colors.green,
+              densityPct: 0.24,
+              waitMin: '3 mins wait',
+              isRecommended: true,
+            ),
+            const SizedBox(height: 8),
+            _buildSectorHeatmapCard(
+              sector: 'Sector 3: Dashashwamedh Corridor',
+              status: 'MODERATE FLOW',
+              color: Colors.amber,
+              densityPct: 0.48,
+              waitMin: '12 mins wait',
+            ),
+            const SizedBox(height: 8),
+            _buildSectorHeatmapCard(
+              sector: 'Sector 2: Pontoon Bridge 2',
+              status: 'HEAVY FOOTFALL',
+              color: Colors.deepOrange,
+              densityPct: 0.74,
+              waitMin: '25 mins wait',
+            ),
+            const SizedBox(height: 8),
+            _buildSectorHeatmapCard(
+              sector: 'Sector 1: Sangam Main Snan Ghat',
+              status: 'CRITICAL • GATES DIVERTING',
+              color: Colors.red,
+              densityPct: 0.92,
+              waitMin: '45 mins wait',
+            ),
+          ],
           const SizedBox(height: 16),
           // Live Gates & Fastest Route
           ElevatedButton.icon(

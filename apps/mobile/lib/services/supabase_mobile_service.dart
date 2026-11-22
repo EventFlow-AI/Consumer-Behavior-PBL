@@ -182,6 +182,145 @@ class MobileQueueGateItem {
   }
 }
 
+class FamilyGroupData {
+  final String id;
+  final String name;
+  final String inviteCode;
+  final String meetingPointName;
+  final String meetingPointLandmark;
+
+  const FamilyGroupData({
+    required this.id,
+    required this.name,
+    required this.inviteCode,
+    required this.meetingPointName,
+    required this.meetingPointLandmark,
+  });
+
+  factory FamilyGroupData.fromJson(Map<String, dynamic> json) {
+    return FamilyGroupData(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? 'Family Circle',
+      inviteCode: json['invite_code']?.toString() ?? '',
+      meetingPointName: json['meeting_point_name']?.toString() ??
+          'Sector 4 Main Medical & Info Kiosk',
+      meetingPointLandmark: json['meeting_point_landmark']?.toString() ??
+          'Next to Big Blue Light Tower #4',
+    );
+  }
+}
+
+class FamilyMemberData {
+  final String id;
+  final String groupId;
+  final String memberName;
+  final String relation;
+  final String initial;
+  final String avatarColor;
+  final String? phone;
+  final int distanceMeters;
+  final double angleDegrees;
+  final int batteryPct;
+  final bool isSharing;
+  final DateTime lastPingAt;
+
+  const FamilyMemberData({
+    required this.id,
+    required this.groupId,
+    required this.memberName,
+    required this.relation,
+    required this.initial,
+    required this.avatarColor,
+    this.phone,
+    required this.distanceMeters,
+    required this.angleDegrees,
+    required this.batteryPct,
+    required this.isSharing,
+    required this.lastPingAt,
+  });
+
+  factory FamilyMemberData.fromJson(Map<String, dynamic> json) {
+    return FamilyMemberData(
+      id: json['id']?.toString() ?? '',
+      groupId: json['group_id']?.toString() ?? '',
+      memberName: json['member_name']?.toString() ?? 'Member',
+      relation: json['relation']?.toString() ?? 'Member',
+      initial: json['initial']?.toString() ?? 'M',
+      avatarColor: json['avatar_color']?.toString() ?? '#006C4A',
+      phone: json['phone']?.toString(),
+      distanceMeters: (json['distance_meters'] as num?)?.toInt() ?? 45,
+      angleDegrees: (json['angle_degrees'] as num?)?.toDouble() ?? 45,
+      batteryPct: (json['battery_pct'] as num?)?.toInt() ?? 85,
+      isSharing: json['is_sharing'] != false,
+      lastPingAt: DateTime.tryParse(json['last_ping_at']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
+class FamilyBuzzerData {
+  final String id;
+  final String groupId;
+  final String fromName;
+  final String? targetMemberId;
+  final String targetName;
+  final String message;
+  final bool acknowledged;
+  final DateTime createdAt;
+
+  const FamilyBuzzerData({
+    required this.id,
+    required this.groupId,
+    required this.fromName,
+    this.targetMemberId,
+    required this.targetName,
+    required this.message,
+    required this.acknowledged,
+    required this.createdAt,
+  });
+
+  factory FamilyBuzzerData.fromJson(Map<String, dynamic> json) {
+    return FamilyBuzzerData(
+      id: json['id']?.toString() ?? '',
+      groupId: json['group_id']?.toString() ?? '',
+      fromName: json['from_name']?.toString() ?? 'Family Member',
+      targetMemberId: json['target_member_id']?.toString(),
+      targetName: json['target_name']?.toString() ?? '',
+      message: json['message']?.toString() ?? 'Please check in on Family Radar',
+      acknowledged: json['acknowledged'] == true,
+      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
+class MobileAnnouncementItem {
+  final String id;
+  final String title;
+  final String message;
+  final String priority;
+  final DateTime createdAt;
+
+  const MobileAnnouncementItem({
+    required this.id,
+    required this.title,
+    required this.message,
+    required this.priority,
+    required this.createdAt,
+  });
+
+  factory MobileAnnouncementItem.fromJson(Map<String, dynamic> json) {
+    return MobileAnnouncementItem(
+      id: json['id']?.toString() ?? '',
+      title: json['title']?.toString() ?? 'Announcement',
+      message: json['message']?.toString() ?? '',
+      priority: json['priority']?.toString() ?? 'INFO',
+      createdAt: DateTime.tryParse(json['created_at']?.toString() ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
 class SupabaseMobileService {
   SupabaseMobileService._();
   static final SupabaseMobileService instance = SupabaseMobileService._();
@@ -424,5 +563,193 @@ class SupabaseMobileService {
       return VolunteerProfile.fromJson(data.first as Map<String, dynamic>);
     }
     return null;
+  }
+
+  // --- Real-time Multi-Phone Family Tracker Methods ---
+
+  Future<FamilyGroupData?> fetchFamilyGroupByCode(String inviteCode) async {
+    final code = inviteCode.trim().toUpperCase();
+    final data = await _request(
+      'GET',
+      'mobile_family_groups?invite_code=eq.${Uri.encodeComponent(code)}&select=*',
+    );
+    if (data is List && data.isNotEmpty && data.first is Map<String, dynamic>) {
+      return FamilyGroupData.fromJson(data.first as Map<String, dynamic>);
+    }
+    return null;
+  }
+
+  Future<FamilyGroupData> createFamilyGroup({
+    required String name,
+    required String inviteCode,
+  }) async {
+    final code = inviteCode.trim().toUpperCase();
+    final id = 'grp_${DateTime.now().millisecondsSinceEpoch}';
+    final data = await _request(
+      'POST',
+      'mobile_family_groups',
+      preferReturn: true,
+      body: {
+        'id': id,
+        'name': name.trim().isEmpty ? 'Family Circle' : name.trim(),
+        'invite_code': code,
+      },
+    );
+    if (data is List && data.isNotEmpty && data.first is Map<String, dynamic>) {
+      return FamilyGroupData.fromJson(data.first as Map<String, dynamic>);
+    }
+    return FamilyGroupData(
+      id: id,
+      name: name,
+      inviteCode: code,
+      meetingPointName: 'Sector 4 Main Medical & Info Kiosk',
+      meetingPointLandmark: 'Next to Big Blue Light Tower #4',
+    );
+  }
+
+  Future<List<FamilyMemberData>> fetchFamilyMembers(String groupId) async {
+    final data = await _request(
+      'GET',
+      'mobile_family_members?group_id=eq.${Uri.encodeComponent(groupId)}&select=*&order=last_ping_at.desc',
+    );
+    if (data is! List) return const [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(FamilyMemberData.fromJson)
+        .toList();
+  }
+
+  Future<FamilyMemberData?> upsertSelfIntoGroup({
+    required String groupId,
+    String? existingMemberId,
+    required String memberName,
+    required String relation,
+    required int distanceMeters,
+    required double angleDegrees,
+    required bool isSharing,
+  }) async {
+    final trimmedName = memberName.trim().isEmpty ? 'Me' : memberName.trim();
+    final initial = trimmedName[0].toUpperCase();
+    final payload = {
+      'group_id': groupId,
+      'member_name': trimmedName,
+      'relation': relation.trim().isEmpty ? 'Member' : relation.trim(),
+      'initial': initial,
+      'avatar_color': '#0D9488',
+      'phone': currentPhone,
+      'distance_meters': distanceMeters,
+      'angle_degrees': angleDegrees,
+      'battery_pct': 86,
+      'is_sharing': isSharing,
+      'last_ping_at': DateTime.now().toUtc().toIso8601String(),
+    };
+
+    if (existingMemberId != null && existingMemberId.isNotEmpty) {
+      final updated = await _request(
+        'PATCH',
+        'mobile_family_members?id=eq.${Uri.encodeComponent(existingMemberId)}',
+        preferReturn: true,
+        body: payload,
+      );
+      if (updated is List &&
+          updated.isNotEmpty &&
+          updated.first is Map<String, dynamic>) {
+        return FamilyMemberData.fromJson(updated.first as Map<String, dynamic>);
+      }
+    }
+
+    final created = await _request(
+      'POST',
+      'mobile_family_members',
+      preferReturn: true,
+      body: payload,
+    );
+    if (created is List &&
+        created.isNotEmpty &&
+        created.first is Map<String, dynamic>) {
+      return FamilyMemberData.fromJson(created.first as Map<String, dynamic>);
+    }
+    return null;
+  }
+
+  Future<void> updateMemberPosition({
+    required String memberId,
+    required int distanceMeters,
+    required double angleDegrees,
+    bool? isSharing,
+  }) async {
+    await _request(
+      'PATCH',
+      'mobile_family_members?id=eq.${Uri.encodeComponent(memberId)}',
+      body: {
+        'distance_meters': distanceMeters,
+        'angle_degrees': angleDegrees,
+        'is_sharing': ?isSharing,
+        'last_ping_at': DateTime.now().toUtc().toIso8601String(),
+      },
+    );
+  }
+
+  Future<void> sendFamilyBuzzer({
+    required String groupId,
+    required String fromName,
+    String? targetMemberId,
+    required String targetName,
+  }) async {
+    await _request(
+      'POST',
+      'mobile_family_buzzers',
+      body: {
+        'group_id': groupId,
+        'from_name': fromName,
+        'target_member_id': ?targetMemberId,
+        'target_name': targetName,
+        'message': '$fromName rang your Family Radar chime!',
+        'acknowledged': false,
+      },
+    );
+  }
+
+  Future<List<FamilyBuzzerData>> fetchPendingBuzzers(String groupId) async {
+    final data = await _request(
+      'GET',
+      'mobile_family_buzzers?group_id=eq.${Uri.encodeComponent(groupId)}&acknowledged=eq.false&select=*&order=created_at.desc',
+    );
+    if (data is! List) return const [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(FamilyBuzzerData.fromJson)
+        .toList();
+  }
+
+  Future<void> acknowledgeBuzzer(String buzzerId) async {
+    await _request(
+      'PATCH',
+      'mobile_family_buzzers?id=eq.${Uri.encodeComponent(buzzerId)}',
+      body: {'acknowledged': true},
+    );
+  }
+
+  Future<MobileSosAlertItem?> fetchSosAlertById(String id) async {
+    final data = await _request(
+      'GET',
+      'mobile_sos_alerts?id=eq.${Uri.encodeComponent(id)}&select=*',
+    );
+    if (data is List && data.isNotEmpty && data.first is Map<String, dynamic>) {
+      return MobileSosAlertItem.fromJson(data.first as Map<String, dynamic>);
+    }
+    return null;
+  }
+
+  Future<List<MobileAnnouncementItem>> fetchActiveAnnouncements() async {
+    final data = await _request(
+      'GET',
+      'mobile_announcements?is_active=eq.true&select=*&order=created_at.desc',
+    );
+    if (data is! List) return const [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(MobileAnnouncementItem.fromJson)
+        .toList();
   }
 }

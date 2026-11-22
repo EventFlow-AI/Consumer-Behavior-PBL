@@ -74,6 +74,15 @@ export interface MobileVolunteer {
   created_at: string;
 }
 
+export interface MobileAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  priority: "INFO" | "IMPORTANT" | "URGENT";
+  is_active: boolean;
+  created_at: string;
+}
+
 function getConfig() {
   if (!SUPABASE_URL || !SUPABASE_KEY) {
     throw new Error(
@@ -241,6 +250,50 @@ export function updateVolunteer(
       method: "PATCH",
       headers: { Prefer: "return=representation" },
       body: JSON.stringify(patch),
+    },
+  );
+}
+
+export function getMobileAnnouncements() {
+  return supabaseRest<MobileAnnouncement[]>(
+    "mobile_announcements?select=*&order=created_at.desc",
+  );
+}
+
+export function createMobileAnnouncement(input: {
+  title: string;
+  message: string;
+  priority: MobileAnnouncement["priority"];
+}) {
+  return supabaseRest<MobileAnnouncement[]>("mobile_announcements", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify({
+      ...input,
+      is_active: true,
+    }),
+  });
+}
+
+export function updateMobileAnnouncement(
+  id: string,
+  patch: Partial<Pick<MobileAnnouncement, "is_active" | "priority">>,
+) {
+  return supabaseRest<MobileAnnouncement[]>(
+    `mobile_announcements?id=eq.${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify(patch),
+    },
+  );
+}
+
+export function deleteMobileAnnouncement(id: string) {
+  return supabaseRest<null>(
+    `mobile_announcements?id=eq.${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
     },
   );
 }
